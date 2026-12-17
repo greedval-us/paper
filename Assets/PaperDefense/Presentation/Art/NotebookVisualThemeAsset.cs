@@ -5,7 +5,7 @@ using UnityEngine;
 namespace PaperDefense.Presentation
 {
     public enum NotebookArtPrimitive { Polyline, Polygon, Circle, Ring }
-    public enum NotebookInkChannel { Navy, Pencil, Paper, Red, Blue, Green, Wash, White }
+    public enum NotebookInkChannel { Navy, Pencil, Paper, Red, Blue, Green, Wash, White, Ivory, Sketch, Surface, Amber, Danger, Clean, NotebookPaper, Body, GlassInk, Copper, BladeSteel, Violet }
 
     [Serializable] public sealed class NotebookArtMark
     {
@@ -46,6 +46,18 @@ namespace PaperDefense.Presentation
             for (int i = Frames.Count - 1; i >= 0; i--) if (time >= Frames[i].Time) return Frames[i];
             return Frames[0];
         }
+        internal void HoldFirstPose()
+        {
+            if (Frames.Count == 0) return;
+            string still = Frames[0].ShapeId;
+            foreach (var frame in Frames)
+            {
+                frame.ShapeId = still;
+                frame.Offset = Vector2.zero;
+                frame.Rotation = 0;
+                frame.Scale = 1;
+            }
+        }
     }
     [Serializable] public sealed class NotebookRecoilKey
     {
@@ -71,6 +83,10 @@ namespace PaperDefense.Presentation
     {
         public int SchemaVersion = 1;
         public string Revision;
+        public bool ReducedMotion;
+        // An explicit semantic policy survives runtime accessibility copies.
+        // Caller-authored themes retain their own colors unless they opt in.
+        public bool NightInkOnDarkSurfaces;
         public float MaximumTerminalTailSeconds = 1.2f;
         public int MaximumEffects = 256, MaximumDeaths = 128;
         public Color[] Palette = Array.Empty<Color>();
@@ -79,27 +95,112 @@ namespace PaperDefense.Presentation
         public List<NotebookWeaponRecoil> Recoils = new List<NotebookWeaponRecoil>();
     }
 
-    /// <summary>Shared, immutable-at-runtime visual data. Geometry and timing belong to the authored source.</summary>
+    /// <summary>Code-only visual contract shared by standard drawings, animation and caller-owned themes.</summary>
     [CreateAssetMenu(menuName = "Paper Defense/Notebook Visual Theme")]
     public sealed class NotebookVisualThemeAsset : ScriptableObject
     {
         public NotebookArtSource Data = new NotebookArtSource();
         Dictionary<string, NotebookArtShape> shapes;
+        Dictionary<string, NotebookArtShape> compactOverrides;
         Dictionary<string, NotebookArtClip> clips;
         Dictionary<string, NotebookWeaponRecoil> recoils;
         static NotebookVisualThemeAsset defaultTheme;
-        public static NotebookVisualThemeAsset Default => defaultTheme != null ? defaultTheme : defaultTheme = Resources.Load<NotebookVisualThemeAsset>("Art/NotebookVisualTheme");
-        public static void ResetDefaultCache() { defaultTheme = null; }
+        public static NotebookVisualThemeAsset Default => defaultTheme != null ? defaultTheme : defaultTheme = InkSwarmArt.CreateTheme();
+        static NotebookVisualThemeAsset()
+        {
+#if UNITY_EDITOR
+            UnityEditor.AssemblyReloadEvents.beforeAssemblyReload += ReleaseBeforeAssemblyReload;
+#endif
+        }
+        public static void ResetDefaultCache()
+        {
+            var owned = defaultTheme;
+            defaultTheme = null;
+            NotebookSpriteCatalog.ResetCache();
+            if (owned == null) return;
+            if (UnityEngine.Application.isPlaying) Destroy(owned); else DestroyImmediate(owned);
+        }
+#if UNITY_EDITOR
+        static void ReleaseBeforeAssemblyReload()
+        {
+            // Reload discards managed statics before a deferred Destroy can run.
+            var owned = defaultTheme;
+            defaultTheme = null;
+            NotebookSpriteCatalog.ResetCache();
+            if (owned != null) DestroyImmediate(owned);
+        }
+#endif
         public float MaximumTerminalTailSeconds => Data.MaximumTerminalTailSeconds;
         public int MaximumEffects => Data.MaximumEffects;
         public int MaximumDeaths => Data.MaximumDeaths;
-        public NotebookArtShape FindShape(string id) { Index(); return id != null && shapes.TryGetValue(id, out var value) ? value : null; }
-        public NotebookArtClip FindClip(string id) { Index(); return id != null && clips.TryGetValue(id, out var value) ? value : null; }
+        internal bool UsesNativeCrowdGeometry => Data.Revision == InkSwarmArt.Revision &&
+            Data.Palette?.Length > (int)NotebookInkChannel.Violet && Data.Shapes.Count == 0;
+
+        internal NotebookArtShape FindCompactEnemy(string id)
+        {
+            if (Data.Revision != InkSwarmArt.Revision || id == null) return null;
+            if (UsesNativeCrowdGeometry) return InkSwarmEnemyArt.CreateCompact(id);
+            Index();
+            if (compactOverrides == null) compactOverrides = new Dictionary<string, NotebookArtShape>(StringComparer.Ordinal);
+            if (compactOverrides.TryGetValue(id, out var found)) return found;
+            string compactId = id + ".compact";
+            foreach (var authored in Data.Shapes)
+            {
+                if (authored.Id == compactId) { found = authored; break; }
+                if (authored.Id == id) found = authored;
+            }
+            found = found ?? FindShape(compactId);
+            compactOverrides.Add(id, found);
+            return found;
+        }
+        public NotebookArtShape FindShape(string id)
+        {
+            Index();
+            if (id == null) return null;
+            if (shapes.TryGetValue(id, out var value)) return value;
+            value = StandardNotebookArt.Shape(id);
+            int paletteSize = Data.Palette?.Length ?? 0;
+            if (value != null) value = NotebookThemeDefaults.ForPalette(value, paletteSize);
+            else
+            {
+                value = InkSwarmArt.Shape(id);
+                // The active battle cache owns its compact poses. Preserve that identity;
+                // only caller-owned/short palettes need an isolated remapped copy.
+                if (Data.Revision != InkSwarmArt.Revision || paletteSize <= (int)NotebookInkChannel.Violet)
+                    value = NotebookThemeDefaults.ForPalette(value, paletteSize);
+            }
+            if (value != null) { value.Id = id; shapes.Add(id, value); }
+            return value;
+        }
+        public NotebookArtClip FindClip(string id)
+        {
+            Index();
+            if (id == null) return null;
+            if (clips.TryGetValue(id, out var clip)) return clip;
+            if (!(id.StartsWith("enemy.undead.", StringComparison.Ordinal) || id.StartsWith("enemy.clockwork.", StringComparison.Ordinal) ||
+                id.StartsWith("enemy.boss.", StringComparison.Ordinal)) ||
+                this == Default) return null;
+            clip = Default.FindClip(id);
+            if (clip == null) return null;
+            if (Data.ReducedMotion)
+            {
+                // Theme-owned copy retains event duration and death fades for older saved palettes.
+                clip = JsonUtility.FromJson<NotebookArtClip>(JsonUtility.ToJson(clip));
+                clip.HoldFirstPose();
+            }
+            clips.Add(id, clip);
+            return clip;
+        }
         public NotebookWeaponRecoil FindRecoil(string weaponId) { Index(); return weaponId != null && recoils.TryGetValue(weaponId, out var value) ? value : null; }
         public Color Color(NotebookInkChannel channel)
             => Data.Palette != null && (int)channel < Data.Palette.Length ? Data.Palette[(int)channel] : UnityEngine.Color.white;
-        public void ReplaceData(NotebookArtSource value) { Data = value ?? throw new ArgumentNullException(nameof(value)); shapes = null; clips = null; recoils = null; }
-        void OnEnable() { shapes = null; clips = null; recoils = null; }
+        public void ReplaceData(NotebookArtSource value)
+        {
+            Data = value ?? throw new ArgumentNullException(nameof(value));
+            shapes = null; clips = null; recoils = null; compactOverrides = null;
+            if (ReferenceEquals(this, defaultTheme)) NotebookSpriteCatalog.ResetCache();
+        }
+        void OnEnable() { shapes = null; clips = null; recoils = null; compactOverrides = null; }
         void Index()
         {
             if (shapes != null) return;

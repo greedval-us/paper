@@ -15,15 +15,6 @@ const data = JSON.parse(inputBytes.toString('utf8').replace(/^\uFEFF/, ''));
 assert.equal(data.SchemaVersion, 2, 'Unsupported balance export schema. Export again in Unity.');
 assert.equal(data.Configurations.length, 2, 'Both configured balances are required');
 const configs = data.Configurations;
-const historicalEvidencePaths = [
-  'docs/validation/content/after/editmode-tests.json',
-  'docs/validation/content/after/playmode-tests.json',
-  'docs/validation/content/after/baseline-comparison.json',
-  'docs/validation/content/after/editor-acceptance.json',
-  'docs/validation/content/after/player-acceptance.json',
-  'docs/validation/content/after/development-build.json',
-  'docs/validation/content/data-only-diff.json',
-];
 const currentEvidencePaths = process.argv.slice(4);
 const names = { NotebookBalance: 'Notebook', TargetNotebookBalance: 'Target' };
 const name = config => names[config.Id] ?? config.Id;
@@ -36,7 +27,6 @@ const requireParameter = (config, key) => {
 };
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const evidence = await Promise.all([
-  ...historicalEvidencePaths.map(Path => ({ Path, Scope: 'Исторический рефакторинг каталога 2026-10-12' })),
   ...currentEvidencePaths.map(Path => ({ Path, Scope: 'Текущая проверка' })),
 ].map(async item => ({ ...item, Sha256: sha256(await fs.readFile(path.resolve(project, item.Path))) })));
 for (const source of data.Sources) {
@@ -374,7 +364,6 @@ const sourceRows = [
   ['Смысл DPS', 'Теоретический темп по одной цели. Массовые попадания, защита, промахи и захват исключены.', ''],
   ['Округление', 'Цена сборки: long × double. Цена отдельного инструмента сохраняет int × float.', ''],
   ['Сохранения', 'Developer configuration действует на новый запуск. Каталог и устойчивые ID остаются полными.', ''],
-  ['Исторический отчет 2026-10-12', 'docs/validation/content', 'Сохранённые результаты рефакторинга каталога. Текущие проверки передаются отдельно при сборке книги.'],
   ...evidence.map(item => [item.Scope, item.Path, item.Sha256]),
 ];
 table(sources, 5, ['Запись', 'Значение', 'Fingerprint / примечание'], sourceRows, { height: 33 });
