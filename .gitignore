@@ -132,3 +132,9 @@ crashlytics-build.properties
 /Assets/_Recovery.meta
 /docs/balance/analytical-validation.json
 /docs/balance/balance-data.json
+
+# Shared project instructions and local Codex state
+!/AGENTS.md
+/.codex-rules/
+/AGENTS.local.md
+/AGENTS.override.md
